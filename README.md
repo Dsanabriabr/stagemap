@@ -4,8 +4,9 @@ App Flutter para estudo musical em grupo: mapa visual de cenas sobre a waveform,
 
 ## Status
 
-- **Fase 0/1 (atual):** bootstrap, Hive, Riverpod, biblioteca, import local de áudio
-- **Próximo:** Studio landscape com `audio_waveforms` + overlay de cenas
+- **Fase 0/1:** bootstrap, Hive, Riverpod, biblioteca, import local
+- **Fase 2 (atual):** Studio landscape com `audio_waveforms`, play/seek e BPM
+- **Próximo:** overlay de cenas coloridas + metrônomo
 
 ## Stack
 

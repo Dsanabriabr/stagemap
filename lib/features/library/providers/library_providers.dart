@@ -55,4 +55,11 @@ class SongsNotifier extends StateNotifier<AsyncValue<List<Song>>> {
     await _repo.delete(song.id);
     refresh();
   }
+
+  Future<Song> updateSong(Song song) async {
+    final updated = song.copyWith(updatedAt: DateTime.now());
+    await _repo.save(updated);
+    refresh();
+    return updated;
+  }
 }

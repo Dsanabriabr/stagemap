@@ -40,7 +40,8 @@ class SongListTile extends StatelessWidget {
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
       subtitle: Text(
-        '${formatDurationMs(song.durationMs)}  ·  ${song.bpm} BPM  ·  '
+        '${song.durationMs <= 0 ? '—' : formatDurationMs(song.durationMs)}'
+        '  ·  ${song.bpm} BPM  ·  '
         '${song.scenes.length} cena${song.scenes.length == 1 ? '' : 's'}',
         style: TextStyle(color: theme.colorScheme.onSurface.withValues(alpha: 0.65)),
       ),
