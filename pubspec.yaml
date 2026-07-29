@@ -19,6 +19,7 @@ dependencies:
   uuid: ^4.6.0
   intl: ^0.20.3
   audio_waveforms: ^2.0.2
+  ffmpeg_kit_flutter_new_audio: ^2.5.0
 
 dev_dependencies:
   flutter_test:

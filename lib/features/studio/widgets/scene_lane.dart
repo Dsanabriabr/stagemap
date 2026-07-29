@@ -18,7 +18,7 @@ class SceneLane extends StatelessWidget {
   final int durationMs;
   final String? selectedSceneId;
   final ValueChanged<Scene> onSceneTap;
-  final ValueChanged<Scene> onSceneLongPress;
+  final void Function(Scene scene, Offset globalPosition) onSceneLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -53,7 +53,8 @@ class SceneLane extends StatelessWidget {
                   trackHeight: height,
                   selected: scene.id == selectedSceneId,
                   onTap: () => onSceneTap(scene),
-                  onLongPress: () => onSceneLongPress(scene),
+                  onLongPress: (globalPosition) =>
+                      onSceneLongPress(scene, globalPosition),
                 ),
             ],
           ),
@@ -80,7 +81,7 @@ class _SceneBand extends StatelessWidget {
   final double trackHeight;
   final bool selected;
   final VoidCallback onTap;
-  final VoidCallback onLongPress;
+  final ValueChanged<Offset> onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -93,9 +94,7 @@ class _SceneBand extends StatelessWidget {
     if (layout.width <= 0) return const SizedBox.shrink();
 
     final color = Color(scene.colorValue);
-    final label = scene.subtitle == null || scene.subtitle!.isEmpty
-        ? scene.title
-        : '${scene.title} · ${scene.subtitle}';
+    final label = scene.title;
 
     return Positioned(
       left: layout.left,
@@ -104,7 +103,7 @@ class _SceneBand extends StatelessWidget {
       height: trackHeight,
       child: GestureDetector(
         onTap: onTap,
-        onLongPress: onLongPress,
+        onLongPressStart: (details) => onLongPress(details.globalPosition),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 2),

@@ -1,8 +1,8 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
-import 'package:stagemap/data/local/audio_storage.dart';
 import 'package:stagemap/data/models/song.dart';
 import 'package:stagemap/data/repositories/song_repository.dart';
+import 'package:stagemap/data/services/audio_normalize_service.dart';
 import 'package:uuid/uuid.dart';
 
 class LocalImportResult {
@@ -15,14 +15,14 @@ class LocalImportResult {
 class LocalImportService {
   LocalImportService({
     required SongRepository songRepository,
-    required AudioStorage audioStorage,
+    required AudioNormalizeService audioNormalizeService,
     Uuid? uuid,
   })  : _songs = songRepository,
-        _audio = audioStorage,
+        _normalize = audioNormalizeService,
         _uuid = uuid ?? const Uuid();
 
   final SongRepository _songs;
-  final AudioStorage _audio;
+  final AudioNormalizeService _normalize;
   final Uuid _uuid;
 
   Future<LocalImportResult> pickAndImport() async {
@@ -44,7 +44,10 @@ class LocalImportService {
     }
 
     final id = _uuid.v4();
-    final storedPath = await _audio.importFile(sourcePath: path, songId: id);
+    final storedPath = await _normalize.importPlayable(
+      sourcePath: path,
+      songId: id,
+    );
     final now = DateTime.now();
     final title = _titleFromFilename(file.name);
 

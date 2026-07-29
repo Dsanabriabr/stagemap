@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:stagemap/data/local/audio_storage.dart';
 import 'package:stagemap/data/models/song.dart';
 import 'package:stagemap/data/repositories/song_repository.dart';
+import 'package:stagemap/data/services/audio_normalize_service.dart';
 import 'package:stagemap/data/services/local_import_service.dart';
 
 final songRepositoryProvider = Provider<SongRepository>((ref) {
@@ -12,10 +13,14 @@ final audioStorageProvider = Provider<AudioStorage>((ref) {
   return AudioStorage();
 });
 
+final audioNormalizeServiceProvider = Provider<AudioNormalizeService>((ref) {
+  return AudioNormalizeService();
+});
+
 final localImportServiceProvider = Provider<LocalImportService>((ref) {
   return LocalImportService(
     songRepository: ref.watch(songRepositoryProvider),
-    audioStorage: ref.watch(audioStorageProvider),
+    audioNormalizeService: ref.watch(audioNormalizeServiceProvider),
   );
 });
 

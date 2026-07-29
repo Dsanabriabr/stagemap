@@ -23,7 +23,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           await ref.read(songsProvider.notifier).importLocalAudio();
       if (!mounted || song == null) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('"${song.title}" importada')),
+        SnackBar(
+          content: Text(
+            '"${song.title}" importada'
+            '${song.localAudioPath.toLowerCase().endsWith('.m4a') ? ' (M4A)' : ''}',
+          ),
+        ),
       );
     } catch (error) {
       if (!mounted) return;
@@ -81,7 +86,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _importing ? null : _onImport,
         icon: const Icon(Icons.audio_file_outlined),
-        label: const Text('Importar áudio'),
+        label: Text(_importing ? 'Convertendo…' : 'Importar áudio'),
       ),
       body: songsAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),

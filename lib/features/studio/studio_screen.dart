@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:audio_waveforms/audio_waveforms.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:stagemap/core/theme/app_theme.dart';
 import 'package:stagemap/data/models/scene.dart';
@@ -13,9 +12,12 @@ import 'package:stagemap/features/library/providers/library_providers.dart';
 import 'package:stagemap/features/studio/scene_geometry.dart';
 import 'package:stagemap/features/studio/widgets/bpm_control.dart';
 import 'package:stagemap/features/studio/widgets/playback_controls.dart';
+import 'package:stagemap/features/studio/widgets/scene_details_sheet.dart';
 import 'package:stagemap/features/studio/widgets/scene_editor_sheet.dart';
 import 'package:stagemap/features/studio/widgets/scene_lane.dart';
 import 'package:uuid/uuid.dart';
+
+enum _SceneAction { clone, edit }
 
 class StudioScreen extends ConsumerStatefulWidget {
   const StudioScreen({super.key, required this.songId});
@@ -59,10 +61,6 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   @override
   void initState() {
     super.initState();
-    SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
     _player = PlayerController()
       ..updateFrequency = UpdateFrequency.medium
       ..overrideAudioSession = true;
@@ -105,29 +103,57 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     }
 
     try {
-      await _player.preparePlayer(
-        path: song.localAudioPath,
-        shouldExtractWaveform: false,
-      );
+      var audioPath = song.localAudioPath;
+      try {
+        await _player.preparePlayer(
+          path: audioPath,
+          shouldExtractWaveform: false,
+        );
+      } catch (prepareError) {
+        // Some video→mp3 exports are invalid for Core Audio (OSStatus 1685348671 / 'dta?').
+        if (mounted) {
+          setState(() {
+            _error = null;
+            _loading = true;
+          });
+        }
+        final normalized = await ref
+            .read(audioNormalizeServiceProvider)
+            .reencodeToM4a(inputPath: audioPath, songId: song.id);
+        audioPath = normalized;
+        try {
+          await _player.release();
+        } catch (_) {
+          // Prepare may have failed before a player session existed.
+        }
+        await _player.preparePlayer(
+          path: audioPath,
+          shouldExtractWaveform: false,
+        );
+        final repaired = song.copyWith(localAudioPath: audioPath);
+        await ref.read(songsProvider.notifier).updateSong(repaired);
+        _song = repaired;
+      }
       await _player.setFinishMode(finishMode: FinishMode.pause);
 
       final maxDuration = _player.maxDuration;
       final durationMs = maxDuration > 0 ? maxDuration : song.durationMs;
+      final currentSong = _song ?? song;
 
-      List<double> sourceWaves = song.waveformSamples;
+      List<double> sourceWaves = currentSong.waveformSamples;
       if (sourceWaves.isEmpty) {
         // Dense extract; layout sync resamples to the visible track width.
         sourceWaves = await _player.waveformExtraction.extractWaveformData(
-          path: song.localAudioPath,
+          path: audioPath,
           noOfSamples: 400,
         );
       }
 
-      final needsPersist = durationMs != song.durationMs ||
-          (song.waveformSamples.isEmpty && sourceWaves.isNotEmpty);
+      final needsPersist = durationMs != currentSong.durationMs ||
+          (currentSong.waveformSamples.isEmpty && sourceWaves.isNotEmpty);
 
       if (needsPersist) {
-        final updated = song.copyWith(
+        final updated = currentSong.copyWith(
           durationMs: durationMs,
           waveformSamples: sourceWaves,
         );
@@ -147,7 +173,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Falha ao preparar áudio: $error';
+        _error =
+            'Falha ao preparar áudio. O arquivo pode estar em um formato '
+            'inválido para o player. Tente reimportar (MP3 será convertido '
+            'automaticamente para M4A).\n\nDetalhe: $error';
       });
     }
   }
@@ -238,6 +267,113 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     setState(() => _song = updated);
   }
 
+  Future<void> _onSceneTap(Scene scene) async {
+    await _seekToScene(scene);
+    if (!mounted) return;
+    final result = await showSceneDetailsSheet(context: context, scene: scene);
+    if (!mounted || result == null) return;
+    if (result is SceneDetailsSaved) {
+      await _updateSceneDetails(scene, result.details);
+      return;
+    }
+    if (result is SceneDetailsRequestEdit) {
+      await _openEditScene(scene);
+    }
+  }
+
+  Future<void> _onSceneLongPress(Scene scene, Offset globalPosition) async {
+    setState(() => _selectedSceneId = scene.id);
+    final action = await showMenu<_SceneAction>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        globalPosition.dx,
+        globalPosition.dy,
+        globalPosition.dx + 1,
+        globalPosition.dy + 1,
+      ),
+      items: const [
+        PopupMenuItem(
+          value: _SceneAction.clone,
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.copy_all_outlined),
+            title: Text('Clonar'),
+          ),
+        ),
+        PopupMenuItem(
+          value: _SceneAction.edit,
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.edit_outlined),
+            title: Text('Editar'),
+          ),
+        ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _SceneAction.clone:
+        await _cloneScene(scene);
+      case _SceneAction.edit:
+        await _openEditScene(scene);
+    }
+  }
+
+  Future<void> _cloneScene(Scene source) async {
+    final song = _song;
+    if (song == null || !_ready || _durationMs <= 0) return;
+
+    final sorted = [...song.scenes]
+      ..sort((a, b) => a.startMs.compareTo(b.startMs));
+    if (sorted.isEmpty) return;
+
+    final last = sorted.last;
+    final length = source.endMs - source.startMs;
+    final start = last.endMs;
+    final end = start + length;
+    if (end > _durationMs || end <= start) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Não há espaço após a última cena para clonar sem sobrepor.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    await _upsertScene(
+      draft: SceneDraft(
+        title: source.title,
+        subtitle: source.subtitle,
+        details: source.details,
+        startMs: start,
+        endMs: end,
+        colorValue: source.colorValue,
+      ),
+    );
+  }
+
+  Future<void> _updateSceneDetails(Scene scene, String details) async {
+    final song = _song;
+    if (song == null) return;
+    final trimmed = details.trim();
+    await _upsertScene(
+      existingId: scene.id,
+      draft: SceneDraft(
+        title: scene.title,
+        subtitle: scene.subtitle,
+        details: trimmed.isEmpty ? null : trimmed,
+        startMs: scene.startMs,
+        endMs: scene.endMs,
+        colorValue: scene.colorValue,
+      ),
+    );
+  }
+
   Future<void> _seekToScene(Scene scene) async {
     if (!_ready) return;
     setState(() => _selectedSceneId = scene.id);
@@ -264,37 +400,117 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       return;
     }
 
-    final result = await showSceneEditorSheet(
-      context: context,
-      durationMs: _durationMs,
-      initialStartMs: suggestion.startMs,
-      initialEndMs: suggestion.endMs,
-      initialColorValue: suggestion.colorValue,
+    await _runSceneEditorFlow(
+      existing: null,
+      draft: SceneDraft(
+        title: '',
+        startMs: suggestion.startMs,
+        endMs: suggestion.endMs,
+        colorValue: suggestion.colorValue,
+      ),
     );
-    if (result is! SceneEditorSaved || !mounted) return;
-    await _upsertScene(draft: result.draft);
   }
 
   Future<void> _openEditScene(Scene scene) async {
-    final song = _song;
-    if (song == null || !_ready) return;
-
-    final result = await showSceneEditorSheet(
-      context: context,
-      durationMs: _durationMs,
+    if (!_ready) return;
+    await _runSceneEditorFlow(
       existing: scene,
-      initialStartMs: scene.startMs,
-      initialEndMs: scene.endMs,
-      initialColorValue: scene.colorValue,
+      draft: SceneDraft(
+        title: scene.title,
+        subtitle: scene.subtitle,
+        details: scene.details,
+        startMs: scene.startMs,
+        endMs: scene.endMs,
+        colorValue: scene.colorValue,
+      ),
     );
-    if (!mounted || result == null) return;
+  }
 
-    if (result is SceneEditorDeleted) {
-      await _deleteScene(scene.id);
-      return;
-    }
-    if (result is SceneEditorSaved) {
-      await _upsertScene(draft: result.draft, existingId: scene.id);
+  /// Editor ↔ details navigation loop.
+  Future<void> _runSceneEditorFlow({
+    required Scene? existing,
+    required SceneDraft draft,
+  }) async {
+    var workingDraft = draft;
+    var workingExisting = existing;
+
+    while (mounted) {
+      final result = await showSceneEditorSheet(
+        context: context,
+        durationMs: _durationMs,
+        existing: workingExisting,
+        initialStartMs: workingDraft.startMs,
+        initialEndMs: workingDraft.endMs,
+        initialColorValue: workingDraft.colorValue,
+        initialTitle: workingDraft.title,
+        initialSubtitle: workingDraft.subtitle,
+        initialDetails: workingDraft.details,
+        otherScenes: [
+          for (final scene in _song?.scenes ?? const <Scene>[])
+            if (scene.id != workingExisting?.id) scene,
+        ],
+      );
+      if (!mounted || result == null) return;
+
+      if (result is SceneEditorDeleted) {
+        if (workingExisting != null) {
+          await _deleteScene(workingExisting.id);
+        }
+        return;
+      }
+
+      if (result is SceneEditorSaved) {
+        await _upsertScene(
+          draft: result.draft,
+          existingId: workingExisting?.id,
+        );
+        return;
+      }
+
+      if (result is SceneEditorOpenDetails) {
+        workingDraft = result.draft;
+        final preview = Scene(
+          id: workingExisting?.id ?? 'draft',
+          songId: _song?.id ?? '',
+          title: workingDraft.title.isEmpty ? 'Cena' : workingDraft.title,
+          subtitle: workingDraft.subtitle,
+          details: workingDraft.details,
+          startMs: workingDraft.startMs,
+          endMs: workingDraft.endMs,
+          colorValue: workingDraft.colorValue,
+        );
+        final detailsResult = await showSceneDetailsSheet(
+          context: context,
+          scene: preview,
+        );
+        if (!mounted) return;
+
+        if (detailsResult is SceneDetailsSaved) {
+          final trimmed = detailsResult.details.trim();
+          workingDraft = workingDraft.copyWith(
+            details: trimmed.isEmpty ? null : trimmed,
+          );
+          if (workingExisting != null) {
+            await _updateSceneDetails(
+              workingExisting.copyWith(details: workingDraft.details),
+              trimmed,
+            );
+            workingExisting = _song?.scenes
+                .where((s) => s.id == workingExisting!.id)
+                .firstOrNull;
+          }
+          // Reopen editor with updated details.
+          continue;
+        }
+
+        if (detailsResult is SceneDetailsRequestEdit) {
+          // Back to editor with current draft.
+          continue;
+        }
+
+        // Details dismissed — return to editor with current draft.
+        continue;
+      }
     }
   }
 
@@ -362,11 +578,6 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     _durationSub?.cancel();
     _completionSub?.cancel();
     _player.dispose();
-    SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
     super.dispose();
   }
 
@@ -502,8 +713,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                   scenes: scenes,
                   durationMs: _durationMs,
                   selectedSceneId: _selectedSceneId,
-                  onSceneTap: _seekToScene,
-                  onSceneLongPress: _openEditScene,
+                  onSceneTap: _onSceneTap,
+                  onSceneLongPress: _onSceneLongPress,
                 ),
               ),
               const SizedBox(height: gap),
